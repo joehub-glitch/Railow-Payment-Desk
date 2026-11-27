@@ -100,11 +100,37 @@ check("locked after 3 wrong codes, even the right code fails", afterLock.ok === 
 await call("start_verification", { phone: ADA });
 const good = await call("verify_rider", { phone: ADA, code: codeIn(await lastSms(ADA)) });
 check("correct new code gives a session", good.ok === true && typeof good.session === "string" && good.wallet_balance === "₦1,200", good);
+const dupOk = await call("verify_rider", { phone: ADA, code: codeIn(await lastSms(ADA)) });
+check("the same correct code repeated at once (duplicate tool call) returns the SAME session", dupOk.ok === true && dupOk.session === good.session, dupOk);
+const ok = (await store.get<any>(`otpok:${(await store.get<any>(`session:${good.session}`))!.customerId}`))!;
+await store.set(`otpok:${(await store.get<any>(`session:${good.session}`))!.customerId}`, { ...ok, at: new Date(Date.now() - 60_000).toISOString() });
 const reuse = await call("verify_rider", { phone: ADA, code: codeIn(await lastSms(ADA)) });
-check("a code works only once", reuse.ok === false);
+check("a code works only once (a later replay is refused)", reuse.ok === false);
 await call("start_verification", { phone: ADA }); // third code in 15 minutes: still allowed
 const fourth = await call("start_verification", { phone: ADA });
 check("a fourth code within 15 minutes is refused", fourth.result === "too_many_requests", fourth);
+
+console.log("\nDuplicate tool calls from Chord (seen in the 8 Nov tester logs)");
+{
+  const P = "+2348010000008"; // Halima: used here, then reset so later scenarios start clean
+  const smsCount = async () => (await store.listAll(`sms:${P}`)).length;
+  await call("start_verification", { phone: P });
+  const firstCode = codeIn(await lastSms(P));
+  const again = await call("start_verification", { phone: P }); // Chord calls the tool again a second later
+  check("a repeat request seconds later sends no second SMS", again.result === "code_sent_if_account_exists" && (await smsCount()) === 1);
+  check("a repeat request does not use up the 3-per-15-minutes allowance", ((await store.get<string[]>(`otpsends:${P}`)) ?? []).length === 1);
+  // A later genuine resend (gap passed) keeps the first code valid as well.
+  const rec = (await store.get<any>("otp:cus_halima"))!;
+  await store.set("otp:cus_halima", { ...rec, sentAt: new Date(Date.now() - 60_000).toISOString() });
+  await call("start_verification", { phone: P });
+  check("a genuine resend sends a new SMS", (await smsCount()) === 2);
+  const wrong1 = await call("verify_rider", { phone: P, code: "123456" });
+  const wrong2 = await call("verify_rider", { phone: P, code: "123456" }); // the same wrong code, duplicated
+  check("the same wrong code repeated at once counts as one attempt", wrong1.ok === false && wrong2.ok === false && (await store.get<any>("otp:cus_halima"))!.attempts === 1);
+  const viaFirst = await call("verify_rider", { phone: P, code: firstCode });
+  check("the FIRST code still works after a resend (the rider may read the older SMS)", viaFirst.ok === true && typeof viaFirst.session === "string", viaFirst);
+  for (const k of [`sms:${P}`, `otpsends:${P}`, "otp:cus_halima", "otpok:cus_halima", `session:${viaFirst.session}`]) await store.del(k);
+}
 const sAda = good.session as string;
 const sBayo = await verify(BAYO);
 check("a rider cannot read another rider's funding", (await call("check_payment", { session: sAda, funding_id: "fnd_bayo_1" })).error === "funding_not_found_for_this_rider");

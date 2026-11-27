@@ -39,7 +39,26 @@ export interface Case {
   status: CaseStatus; outcome: string; claim: Claim | null; events: CaseEvent[];
 }
 export interface AuditEntry { at: string; user: string; ref: string; action: string; reason: string }
-interface OtpRecord { hash: string; expiresAt: string; attempts: number }
+// A rider can hold up to three live codes at once. Chord sometimes calls start_verification twice in
+// a second; if each call replaced the last code, the code the rider is reading could already be dead.
+interface OtpCode { hash: string; expiresAt: string }
+interface OtpRecord {
+  codes?: OtpCode[];
+  hash?: string; // records written before codes[] existed
+  expiresAt: string; // latest expiry among the codes
+  attempts: number;
+  sentAt?: string;
+  lastWrong?: { hash: string; at: string };
+}
+// A correct code that was just accepted. Lets an identical repeat call get the same session back.
+interface OtpAccepted { hash: string; session: string; at: string }
+const OTP_RESEND_GAP_MS = 30_000; // a second request inside this gap reuses the code already sent
+const OTP_REPEAT_WINDOW_MS = 10_000; // the same wrong code again inside this window is one attempt
+const OTP_ACCEPTED_WINDOW_MS = 10_000; // only covers duplicate calls, not a later replay
+const MAX_LIVE_CODES = 3;
+const liveCodes = (rec: OtpRecord): OtpCode[] =>
+  (rec.codes ?? (rec.hash ? [{ hash: rec.hash, expiresAt: rec.expiresAt }] : []))
+    .filter((c) => Date.parse(c.expiresAt) > Date.now());
 interface RiderSession { customerId: string; expiresAt: string }
 export interface SmsMessage { at: string; to: string; text: string }
 
@@ -192,15 +211,28 @@ export async function startVerification(phoneRaw: string) {
   if (sends.length >= config.otpMaxSendsPerWindow) {
     return { ok: false, result: "too_many_requests", guidance: "Too many codes requested for this number. Ask the rider to wait 15 minutes and try again." };
   }
+  const customer = await customerByPhone(phone);
+  const existing = customer ? await store.get<OtpRecord>(`otp:${customer.id}`) : null;
+  const locked = existing ? existing.attempts >= config.otpMaxAttempts : false;
+  const previous = existing && !locked ? liveCodes(existing) : [];
+
+  // A repeat request seconds after the last one (often Chord calling the tool twice) sends nothing
+  // new: the code already on the rider's phone stays the one to type. It does not count as a send.
+  if (existing && previous.length && existing.sentAt && Date.now() - Date.parse(existing.sentAt) < OTP_RESEND_GAP_MS) {
+    return generic;
+  }
+
   await store.set(`otpsends:${phone}`, [...sends, now()]);
 
-  const customer = await customerByPhone(phone);
   if (customer) {
     const code = String(randomInt(100000, 1000000));
+    const fresh: OtpCode = { hash: sha(`${customer.id}:${code}`), expiresAt: new Date(Date.now() + config.otpTtlMinutes * 60_000).toISOString() };
+    // Earlier codes that have not expired keep working, so a rider who types the first SMS is not refused.
     await store.set<OtpRecord>(`otp:${customer.id}`, {
-      hash: sha(`${customer.id}:${code}`),
-      expiresAt: new Date(Date.now() + config.otpTtlMinutes * 60_000).toISOString(),
+      codes: [...previous, fresh].slice(-MAX_LIVE_CODES),
+      expiresAt: fresh.expiresAt,
       attempts: 0,
+      sentAt: now(),
     });
     // Demo SMS gateway: the message lands in the "Rider's phone" page of the Ops Console.
     // In production this is an SMS / WhatsApp authentication template to customer.phone.
@@ -218,12 +250,26 @@ export async function verifyRider(phoneRaw: string, codeRaw: string) {
   const customer = await customerByPhone(phoneRaw);
   const code = String(codeRaw ?? "").replace(/\D/g, "");
   if (!customer) return fail("Code not accepted. Ask the rider to check the number and request a new code.");
+  const typed = sha(`${customer.id}:${code}`);
+
+  // The same correct code sent again seconds later (a duplicate tool call) gets the same session
+  // back instead of "not verified", so the agent never contradicts itself.
+  const accepted = await store.get<OtpAccepted>(`otpok:${customer.id}`);
+  if (accepted && sameHash(accepted.hash, typed) && Date.now() - Date.parse(accepted.at) < OTP_ACCEPTED_WINDOW_MS) {
+    const s = await store.get<RiderSession>(`session:${accepted.session}`);
+    if (s && Date.parse(s.expiresAt) > Date.now()) return verifiedResult(customer, accepted.session);
+  }
+
   const rec = await store.get<OtpRecord>(`otp:${customer.id}`);
   if (!rec) return fail("Code not accepted or expired. Call start_verification to send a new code.");
   if (rec.attempts >= config.otpMaxAttempts) return fail("Too many wrong codes. Ask the rider to request a new code in 15 minutes.");
-  if (Date.parse(rec.expiresAt) < Date.now()) { await store.del(`otp:${customer.id}`); return fail("The code has expired. Call start_verification to send a new one."); }
-  if (!sameHash(sha(`${customer.id}:${code}`), rec.hash)) {
-    rec.attempts += 1;
+  const live = liveCodes(rec);
+  if (!live.length) { await store.del(`otp:${customer.id}`); return fail("The code has expired. Call start_verification to send a new one."); }
+  if (!live.some((c) => sameHash(c.hash, typed))) {
+    // The same wrong code repeated within a few seconds is one mistake, not two.
+    const repeat = rec.lastWrong && sameHash(rec.lastWrong.hash, typed) && Date.now() - Date.parse(rec.lastWrong.at) < OTP_REPEAT_WINDOW_MS;
+    if (!repeat) rec.attempts += 1;
+    rec.lastWrong = { hash: typed, at: now() };
     await store.set(`otp:${customer.id}`, rec);
     return fail(rec.attempts >= config.otpMaxAttempts ? "Code not accepted. Too many attempts: the rider must request a new code later." : "Code not accepted. Ask the rider to check the SMS and type the 6 digits again.");
   }
@@ -231,6 +277,12 @@ export async function verifyRider(phoneRaw: string, codeRaw: string) {
   const session = chatRef();
   const rec2: RiderSession = { customerId: customer.id, expiresAt: expiry() };
   await store.set<RiderSession>(`session:${session}`, rec2);
+  await store.set<OtpAccepted>(`otpok:${customer.id}`, { hash: typed, session, at: now() });
+  return verifiedResult(customer, session);
+}
+
+async function verifiedResult(customer: { id: string; name: string }, session: string) {
+  const rec2: RiderSession = { customerId: customer.id, expiresAt: expiry() };
   const conv = conversationKey();
   if (conv) await store.set<RiderSession>(`conv:${conv}`, rec2); // verified for this chat
   return {
