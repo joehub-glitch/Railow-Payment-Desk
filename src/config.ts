@@ -59,4 +59,8 @@ export const config = {
   upstashToken: clean(process.env.KV_REST_API_TOKEN || process.env.UPSTASH_REDIS_REST_TOKEN),
 };
 
-export const naira = (kobo: number) => `₦${(kobo / 100).toLocaleString("en-NG", { maximumFractionDigits: 0 })}`;
+// Whole naira show as ₦5,000; any kobo is shown, never rounded away: ₦5,000.50.
+export const naira = (kobo: number) =>
+  `₦${(kobo / 100).toLocaleString("en-NG", kobo % 100 === 0
+    ? { maximumFractionDigits: 0 }
+    : { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;

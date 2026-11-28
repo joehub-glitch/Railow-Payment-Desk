@@ -110,6 +110,14 @@ await call("start_verification", { phone: ADA }); // third code in 15 minutes: s
 const fourth = await call("start_verification", { phone: ADA });
 check("a fourth code within 15 minutes is refused", fourth.result === "too_many_requests", fourth);
 
+console.log("\nAmounts keep their kobo");
+{
+  const { naira } = await import("../src/config.js");
+  check("whole naira show no kobo: ₦5,000", naira(500000) === "₦5,000", naira(500000));
+  check("kobo are shown, not rounded: ₦5,000.50", naira(500050) === "₦5,000.50", naira(500050));
+  check("single kobo shown: ₦0.01", naira(1) === "₦0.01", naira(1));
+}
+
 console.log("\nDuplicate tool calls from Chord (seen in the 8 Nov tester logs)");
 {
   const P = "+2348010000008"; // Halima: used here, then reset so later scenarios start clean

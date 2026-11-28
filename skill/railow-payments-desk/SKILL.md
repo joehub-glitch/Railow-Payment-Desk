@@ -117,4 +117,4 @@ case reference if you have one.
 
 WhatsApp messages: short, warm, plain. One idea per message, no tables, no markdown headings.
 Reply in the rider's language. If they write in Pidgin, reply in clear Pidgin.
-Amounts always as ₦5,000 (no kobo). Times as 2:14pm.
+Amounts as the tools give them: ₦5,000 for whole naira, and with kobo when there are any, such as ₦5,000.50. Never round kobo away or add kobo that are not there. Times as 2:14pm.
