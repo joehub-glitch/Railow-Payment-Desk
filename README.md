@@ -25,7 +25,7 @@ Submission notes: [FIELD_NOTES.md](FIELD_NOTES.md) Â· [GO_LIVE.md](GO_LIVE.md) Â
 
 ```bash
 npm install
-npm test        # 120 end-to-end checks over real MCP/HTTP and the console, mock mode, no keys needed
+npm test        # 124 end-to-end checks over real MCP/HTTP and the console, mock mode, no keys needed
 npm run dev     # MCP at http://localhost:3000/mcp, console at /console, demo riders seeded
 ```
 

@@ -410,6 +410,21 @@ check("a 10-digit typo is caught as an invalid number, no code sent", shortNum.r
 const rawList = await fetch(`${base}/mcp`, { method: "POST", headers: { Authorization: "Bearer test-mcp-token", "content-type": "application/json", accept: "application/json, text/event-stream" }, body: JSON.stringify({ jsonrpc: "2.0", id: 9, method: "tools/list" }) });
 check("MCP replies declare charset=utf-8 (so ✅ and ₦ survive)", /charset=utf-8/i.test(rawList.headers.get("content-type") ?? ""), rawList.headers.get("content-type"));
 
+console.log("\nReset lines dates up with Paystack's real payment time");
+{
+  const realPaid = "2026-10-25T17:37:00.000Z"; // as if Gbenga's link was paid on 25 Oct
+  await seed({ gbenga_over_limit: "LIVE_GBENGA", funke_duplicate_a: "LIVE_FA", funke_duplicate_b: "LIVE_FB" },
+    { gbenga_over_limit: realPaid, funke_duplicate_a: "2026-10-25T18:00:00.000Z" });
+  const gf = (await store.get<any>("funding:fnd_gbenga_1"))!;
+  const gc = (await store.get<any>("customer:cus_gbenga"))!;
+  check("the funding date sits next to Paystack's paid time (within 5 minutes)", Math.abs(Date.parse(gf.createdAt) - Date.parse(realPaid)) < 5 * 60_000, gf.createdAt);
+  check("account age is unchanged (still about 500 days, not shifted)", Math.round((Date.now() - Date.parse(gc.createdAt)) / 864e5) === 500, gc.createdAt);
+  const fa = (await store.get<any>("funding:fnd_funke_1"))!, fb = (await store.get<any>("funding:fnd_funke_2"))!;
+  check("Funke's two fundings keep their 3-minute gap", Math.round((Date.parse(fb.createdAt) - Date.parse(fa.createdAt)) / 60_000) === 3, [fa.createdAt, fb.createdAt]);
+  const ada = (await store.get<any>("funding:fnd_ada_1"))!;
+  check("a rider with no live paid time keeps today's times", Date.now() - Date.parse(ada.createdAt) < 2 * 3600_000, ada.createdAt);
+}
+
 console.log(`\n${passed} passed, ${failed} failed`);
 await client.close();
 server.close();

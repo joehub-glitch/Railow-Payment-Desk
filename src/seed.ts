@@ -91,15 +91,32 @@ export const livePaymentPlan = scenarios.filter((s) => s.live).map((s) => ({
   outcome: s.provider.status === "failed" ? "should be DECLINED" : "should succeed",
 }));
 
-export async function seed(liveRefs: Partial<Record<ScenarioKey, string>> = {}) {
+export async function seed(
+  liveRefs: Partial<Record<ScenarioKey, string>> = {},
+  livePaidAt: Partial<Record<ScenarioKey, string>> = {},
+) {
   await store.flush();
+  // For live payments, move a rider's funding and ride times so the payment time matches Paystack's
+  // real record (the links were paid on an earlier day). One shift per rider keeps the gap between
+  // their fundings (Funke's duplicate pair). Account age and past claims stay relative to today, so
+  // risk checks such as "new account" behave the same.
+  const shiftByCustomer = new Map<string, number>();
+  for (const s of scenarios) {
+    const realPaid = livePaidAt[s.key];
+    if (realPaid && s.provider.paidAt && !shiftByCustomer.has(s.customer.id)) {
+      shiftByCustomer.set(s.customer.id, Date.parse(realPaid) - Date.parse(s.provider.paidAt));
+    }
+  }
   const seen = new Set<string>();
   for (const s of scenarios) {
+    const shift = shiftByCustomer.get(s.customer.id) ?? 0;
+    const ago = (mins: number) => new Date(Date.now() - mins * 60_000 + shift).toISOString();
+    const today = (mins: number) => new Date(Date.now() - mins * 60_000).toISOString();
     const reference = liveRefs[s.key] ?? `SIM_${s.key.toUpperCase()}${s.key === "halima_provider_timeout" ? "_TIMEOUT" : ""}`;
     const cu = s.customer;
     if (!seen.has(cu.id)) {
       seen.add(cu.id);
-      await store.set<Customer>(`customer:${cu.id}`, { id: cu.id, phone: cu.phone, name: cu.name, createdAt: ago(cu.ageDays * 1440) });
+      await store.set<Customer>(`customer:${cu.id}`, { id: cu.id, phone: cu.phone, name: cu.name, createdAt: today(cu.ageDays * 1440) });
       await store.set(`phone:${cu.phone}`, cu.id);
       await store.set(`wallet:${cu.id}`, N(cu.startBalance));
       await store.set(`fundings:${cu.id}`, []);
@@ -120,7 +137,7 @@ export async function seed(liveRefs: Partial<Record<ScenarioKey, string>> = {}) 
       await store.set(`wallet:${cu.id}`, ((await store.get<number>(`wallet:${cu.id}`)) ?? 0) - N(r.amount));
       await store.listPush<LedgerEntry>(`ledger:${cu.id}`, { type: "ride", amountKobo: N(r.amount), at: ago(r.minsAgo), note: "ride payment" });
     }
-    if (s.priorClaimsDaysAgo) await store.set(`claims:${cu.id}`, s.priorClaimsDaysAgo.map((d) => ago(d * 1440)));
+    if (s.priorClaimsDaysAgo) await store.set(`claims:${cu.id}`, s.priorClaimsDaysAgo.map((d) => today(d * 1440)));
     if (!liveRefs[s.key]) await store.set<MockPayment>(`mockpay:${reference}`, s.provider);
   }
   return { riders: seen.size, fundings: scenarios.length, live_refs_used: Object.keys(liveRefs).length };

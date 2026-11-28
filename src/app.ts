@@ -8,7 +8,7 @@ import { withConversation, conversationSource } from "./conversation.js";
 import { config } from "./config.js";
 import { store, storeKind } from "./store.js";
 import { seed, livePaymentPlan, type ScenarioKey } from "./seed.js";
-import { initializePayment, pingPaystack } from "./paystack.js";
+import { initializePayment, pingPaystack, verifyPayment } from "./paystack.js";
 import { consoleRouter } from "./console.js";
 import { LIMIT_HEADER, effectivePolicy, parsePolicy, recordPolicySeen } from "./policy.js";
 
@@ -86,7 +86,7 @@ app.delete("/mcp", (_req, res) => res.status(405).set("Allow", "POST").json({ er
 app.use("/console", consoleRouter);
 app.get("/", (_req, res) => res.redirect(302, "/console"));
 
-app.get("/health", (_req, res) => res.json({ ok: true, version: "2026-11-28.1", brand: config.brand, paystack_mode: config.paystackMode, store: storeKind }));
+app.get("/health", (_req, res) => res.json({ ok: true, version: "2026-11-28.2", brand: config.brand, paystack_mode: config.paystackMode, store: storeKind }));
 
 // Alert log: copies of the "claim needs review" alerts, for demos without email set up.
 // Every tool call the agent made (newest last), and what Chord sent with the latest one.
@@ -138,7 +138,17 @@ app.post("/ops/seed-links", opsOnly, seedLinks);
 const reseed = async (req: Request, res: Response) => {
   const saved = (await store.get<Record<string, string>>("live_refs")) ?? {};
   const refs = (req.body?.live_refs ?? saved) as Partial<Record<ScenarioKey, string>>;
-  const result = await seed(refs);
+  // Live payments were made on the day the links were paid, not today. Read Paystack's real paid
+  // time so each funding's date matches the provider record, and the agent never sees two dates.
+  const paidAt: Partial<Record<ScenarioKey, string>> = {};
+  for (const [key, ref] of Object.entries(refs) as [ScenarioKey, string][]) {
+    if (!ref) continue;
+    try {
+      const v = await verifyPayment(ref);
+      if (v.ok && v.paidAt) paidAt[key] = v.paidAt;
+    } catch { /* keep the scenario's own times */ }
+  }
+  const result = await seed(refs, paidAt);
   await store.set("live_refs", refs); // seed() clears the store, so keep the references for next time
   res.json({ ...result, simulated: livePaymentPlan.filter((p) => !refs[p.key]).map((p) => p.key) });
 };
@@ -179,7 +189,7 @@ app.get("/ops/diagnose", opsOnly, async (_req, res) => {
   }
   let paystack: { ok: boolean; detail: string };
   try { paystack = await pingPaystack(); } catch (e) { paystack = { ok: false, detail: redact(String((e as Error)?.message ?? e)).slice(0, 300) }; }
-  res.json({ version: "2026-11-28.1", env, upstash_raw, database, paystack });
+  res.json({ version: "2026-11-28.2", env, upstash_raw, database, paystack });
 });
 
 // Last resort: log the error, and on ops pages show the reason instead of a bare 500.

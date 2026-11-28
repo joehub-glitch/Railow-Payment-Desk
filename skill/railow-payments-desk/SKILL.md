@@ -35,6 +35,10 @@ wording standards. If this file and the policy ever disagree, the policy wins.
      On later messages you may not see earlier tool results: **find the most recent
      `Verified ✅ (ref …)` line in your own earlier messages and pass that ref as `session`.**
      Only send a new code if a tool returns `verification_required`, or there is no ref in the chat.
+   - **Never call the rider by the chat's display name.** It may be a nickname, a shared phone or
+     left over from an earlier chat. Use no name before verification. After `verify_rider`
+     succeeds, use only the first name it returns, and switch to the new name if a later
+     verification in this chat is for a different account.
    - The name on the chat may differ from the name on the account (nicknames, a second name, a
      family phone). That is not a reason to verify again. You may tell a verified rider the first
      name on the account; if they say the account is not theirs, stop and do not look further.
